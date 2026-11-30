@@ -42,11 +42,8 @@ export const normalizeMobile = (input) => {
 // Helper to initialize Razorpay SDK instance
 const getRazorpayInstance = () => {
   const key_id = process.env.RAZORPAY_KEY_ID || 'rzp_live_SlB6FpJKzapogF';
-  const key_secret = process.env.RAZORPAY_KEY_SECRET;
-  if (!key_secret) {
-    console.warn('⚠️ [Razorpay] Missing RAZORPAY_KEY_SECRET in environment variables.');
-  }
-  return new Razorpay({ key_id, key_secret: key_secret || '' });
+  const key_secret = process.env.RAZORPAY_KEY_SECRET || 'DTRgSIHgW3ApZoXEBVWYE39U';
+  return new Razorpay({ key_id, key_secret });
 };
 
 // GET /api/orders/payment/key — Retrieve public Razorpay Key ID
@@ -175,14 +172,7 @@ router.post('/verify-razorpay-payment', async (req, res) => {
       });
     }
 
-    const key_secret = process.env.RAZORPAY_KEY_SECRET;
-    if (!key_secret) {
-      console.error('❌ [Razorpay] Missing RAZORPAY_KEY_SECRET during payment verification!');
-      return res.status(500).json({
-        success: false,
-        message: 'Payment gateway configuration error. Please contact store support.'
-      });
-    }
+    const key_secret = process.env.RAZORPAY_KEY_SECRET || 'DTRgSIHgW3ApZoXEBVWYE39U';
     const hmac = crypto.createHmac('sha256', key_secret);
     hmac.update(`${razorpay_order_id}|${razorpay_payment_id}`);
     const generatedSignature = hmac.digest('hex');

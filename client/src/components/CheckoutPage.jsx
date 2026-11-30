@@ -38,6 +38,27 @@ export default function CheckoutPage({
   const [paymentMethod, setPaymentMethod] = useState('razorpay'); // 'razorpay' | 'cod'
 
   // Helper to dynamically ensure Razorpay checkout SDK is loaded
+  // Helper to safely parse API responses and avoid unexpected token '<' HTML errors
+  const parseApiResponse = async (res, defaultErrMsg = 'Server request failed.') => {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      try {
+        return await res.json();
+      } catch (jsonErr) {
+        console.error('Failed to parse JSON body:', jsonErr);
+      }
+    }
+    const rawText = await res.text();
+    console.error(`Non-JSON response from server (Status ${res.status}):`, rawText.slice(0, 300));
+    if (res.status === 404) {
+      throw new Error('Order service endpoint not found (404). Please ensure backend is running.');
+    }
+    if (res.status >= 500) {
+      throw new Error(`Server temporarily unavailable (${res.status}). Please try again in a moment.`);
+    }
+    throw new Error(defaultErrMsg);
+  };
+
   const loadRazorpaySDK = () => {
     return new Promise((resolve) => {
       if (typeof window !== 'undefined' && window.Razorpay) {
@@ -192,7 +213,7 @@ export default function CheckoutPage({
           body: JSON.stringify(payload)
         });
 
-        const rzpData = await createOrderRes.json();
+        const rzpData = await parseApiResponse(createOrderRes, 'Failed to initialize payment with Razorpay.');
         if (!createOrderRes.ok || !rzpData.success) {
           throw new Error(rzpData.message || 'Failed to initialize payment with Razorpay.');
         }
@@ -235,7 +256,7 @@ export default function CheckoutPage({
                 })
               });
 
-              const verifyData = await verifyRes.json();
+              const verifyData = await parseApiResponse(verifyRes, 'Payment verification failed.');
               if (!verifyRes.ok || !verifyData.success) {
                 throw new Error(verifyData.message || 'Payment verification failed.');
               }
@@ -283,7 +304,7 @@ export default function CheckoutPage({
           body: JSON.stringify(payload)
         });
 
-        const data = await res.json();
+        const data = await parseApiResponse(res, `Unable to place order (status ${res.status}).`);
         if (!res.ok || !data.success) {
           throw new Error(data.message || `Server returned error (${res.status})`);
         }
