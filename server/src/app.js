@@ -75,4 +75,30 @@ const healthHandler = (req, res) => {
 app.get('/api/health', healthHandler);
 app.get('/health', healthHandler);
 
+// Root API status endpoint
+app.all(['/', '/api'], (req, res) => {
+  res.json({
+    status: 'ok',
+    message: 'Thaniyam Treats API is online',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// JSON 404 handler for any unhandled API endpoints
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: `API route not found: ${req.method} ${req.originalUrl || req.url}`
+  });
+});
+
+// Global JSON error handler preventing 502 crashes
+app.use((err, req, res, next) => {
+  console.error('Unhandled server error:', err);
+  res.status(500).json({
+    success: false,
+    message: err.message || 'Internal server error.'
+  });
+});
+
 export default app;
