@@ -15,18 +15,8 @@ import {
   updateProductInStore,
   adjustProductStockInStore,
   setProductStockInStore,
-  deactivateOrDeleteProductInStore,
-  setMemoryProduct
+  deactivateOrDeleteProductInStore
 } from '../data/mockProductStore.js';
-import {
-  isMySQLConnected,
-  getMySQLPool,
-  mysqlGetAllProducts,
-  mysqlGetProductById,
-  mysqlSaveProduct,
-  mysqlUpdateProductStock,
-  mysqlDeactivateProduct
-} from '../config/mysqlStore.js';
 import { getAllOrdersFromFallback } from '../data/mockOrderStore.js';
 import { requireAdminAuth } from './orderRoutes.js';
 
@@ -60,61 +50,11 @@ const checkProductHasOrders = async (productId) => {
 // GET /api/products — Retrieve active products for customer storefront
 router.get('/', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-
     const { category, search, stockStatus } = req.query;
     let products = [];
     const isDbConnected = mongoose.connection.readyState === 1;
 
-    // 1. Prioritize TiDB MySQL if pool is available
-    if (getMySQLPool()) {
-      try {
-        const mysqlList = await mysqlGetAllProducts(false);
-        if (mysqlList && mysqlList.length > 0) {
-          for (const item of mysqlList) {
-            setMemoryProduct(item.id, item);
-          }
-          products = mysqlList;
-          if (category && category !== 'all' && category !== 'ALL') {
-            products = products.filter((p) => (p.category || '').toLowerCase() === category.toLowerCase());
-          }
-          if (search && search.trim()) {
-            const q = search.trim().toLowerCase();
-            products = products.filter((p) =>
-              (p.name || '').toLowerCase().includes(q) ||
-              (p.tamilName || '').toLowerCase().includes(q) ||
-              (p.categoryName || '').toLowerCase().includes(q) ||
-              (p.description || '').toLowerCase().includes(q) ||
-              (p.id || '').toLowerCase().includes(q)
-            );
-          }
-          if (stockStatus === 'in-stock') {
-            products = products.filter((p) => p.stock > 5);
-          } else if (stockStatus === 'low-stock') {
-            products = products.filter((p) => p.stock > 0 && p.stock <= 5);
-          } else if (stockStatus === 'out-of-stock') {
-            products = products.filter((p) => p.stock <= 0);
-          }
-        } else {
-          products = getAllProductsFromStore({
-            includeInactive: false,
-            category,
-            search,
-            stockStatus
-          });
-        }
-      } catch (mysqlErr) {
-        console.warn('⚠️ [Products API] MySQL query warning, using memory store:', mysqlErr.message);
-        products = getAllProductsFromStore({
-          includeInactive: false,
-          category,
-          search,
-          stockStatus
-        });
-      }
-    } else if (isDbConnected) {
+    if (isDbConnected) {
       try {
         const query = { isActive: true };
         if (category && category !== 'all' && category !== 'ALL') {
@@ -172,26 +112,11 @@ router.get('/', async (req, res) => {
 // GET /api/products/:id — Single product details
 router.get('/:id', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-
     const { id } = req.params;
     let product = null;
-
-    if (getMySQLPool()) {
-      try {
-        product = await mysqlGetProductById(id);
-        if (product) {
-          setMemoryProduct(product.id, product);
-        }
-      } catch (mysqlErr) {
-        console.warn('⚠️ [Products API] MySQL single product lookup warning:', mysqlErr.message);
-      }
-    }
-
     const isDbConnected = mongoose.connection.readyState === 1;
-    if (!product && isDbConnected) {
+
+    if (isDbConnected) {
       try {
         product = await Product.findOne({ id }).lean();
       } catch (dbErr) {
@@ -230,29 +155,11 @@ router.get('/:id', async (req, res) => {
 // GET /api/products/admin/all — Retrieve all products including inactive & inventory stats
 router.get('/admin/all', requireAdminAuth, async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-
     const { category, search, stockStatus } = req.query;
     let products = [];
     const isDbConnected = mongoose.connection.readyState === 1;
 
-    if (getMySQLPool()) {
-      try {
-        const mysqlProds = await mysqlGetAllProducts(true);
-        if (mysqlProds && mysqlProds.length > 0) {
-          for (const p of mysqlProds) {
-            setMemoryProduct(p.id, p);
-          }
-          products = mysqlProds;
-        } else {
-          products = getAllProductsFromStore({ includeInactive: true });
-        }
-      } catch (err) {
-        products = getAllProductsFromStore({ includeInactive: true });
-      }
-    } else if (isDbConnected) {
+    if (isDbConnected) {
       try {
         products = await Product.find().sort({ createdAt: 1 }).lean();
       } catch (dbErr) {
@@ -472,18 +379,6 @@ router.post('/', requireAdminAuth, async (req, res) => {
     // 3. Save to store
     let createdProduct = createProductInStore(productPayload);
 
-    // 4. Save directly to TiDB Cloud Database
-    try {
-      const dbSaved = await mysqlSaveProduct(createdProduct);
-      if (dbSaved) {
-        createdProduct = dbSaved;
-        setMemoryProduct(dbSaved.id, dbSaved);
-        console.log(`💾 [Database] New product ${createdProduct.id} saved to TiDB MySQL.`);
-      }
-    } catch (dbErr) {
-      console.warn('⚠️ [Admin Products] MySQL product save notice:', dbErr.message);
-    }
-
     // Also persist in MongoDB if available
     const isDbConnected = mongoose.connection.readyState === 1;
     if (isDbConnected) {
@@ -553,35 +448,22 @@ router.put('/:id', requireAdminAuth, async (req, res) => {
       });
     }
 
-    // 3. Save directly to TiDB Cloud Database and await commit
-    let finalProduct = updatedProduct;
-    try {
-      const dbSaved = await mysqlSaveProduct(updatedProduct);
-      if (dbSaved) {
-        finalProduct = dbSaved;
-        setMemoryProduct(dbSaved.id, dbSaved);
-        console.log(`💾 [Database] Product ${id} updated in TiDB MySQL (Price: ₹${dbSaved.price}, Orig: ₹${dbSaved.originalPrice}).`);
-      }
-    } catch (dbErr) {
-      console.warn('⚠️ [Admin Products] MySQL product update notice:', dbErr.message);
-    }
-
-    // 4. Update in MongoDB if connected
+    // 3. Update in MongoDB if connected
     const isDbConnected = mongoose.connection.readyState === 1;
     if (isDbConnected) {
       try {
-        await Product.findOneAndUpdate({ id }, { $set: finalProduct }, { new: true });
+        await Product.findOneAndUpdate({ id }, { $set: updatedProduct }, { new: true });
       } catch (dbErr) {
         console.warn('⚠️ [Admin Products] DB product update error:', dbErr.message);
       }
     }
 
-    console.log(`✏️ [Products] Product updated: ${id} — "${finalProduct.name}" (Stock: ${finalProduct.stock})`);
+    console.log(`✏️ [Products] Product updated: ${id} — "${updatedProduct.name}" (Stock: ${updatedProduct.stock})`);
 
     return res.json({
       success: true,
-      message: `Product "${finalProduct.name}" updated successfully.`,
-      product: finalProduct
+      message: `Product "${updatedProduct.name}" updated successfully.`,
+      product: updatedProduct
     });
   } catch (error) {
     console.error('❌ [Admin Products] Error updating product:', error);
@@ -632,18 +514,7 @@ router.patch('/:id/stock', requireAdminAuth, async (req, res) => {
       });
     }
 
-    // Save stock directly to TiDB Cloud Database
-    try {
-      const dbSaved = await mysqlUpdateProductStock(id, updatedProduct.stock);
-      if (dbSaved) {
-        setMemoryProduct(dbSaved.id, dbSaved);
-        console.log(`💾 [Database] Stock for ${id} saved to TiDB MySQL: ${updatedProduct.stock}`);
-      }
-    } catch (dbErr) {
-      console.warn('⚠️ [Admin Products] MySQL stock save notice:', dbErr.message);
-    }
-
-    // Update in MongoDB if connected
+    // Update in MongoDB
     const isDbConnected = mongoose.connection.readyState === 1;
     if (isDbConnected) {
       try {
@@ -688,14 +559,6 @@ router.delete('/:id', requireAdminAuth, async (req, res) => {
         success: false,
         message: `Product "${id}" was not found.`
       });
-    }
-
-    // Update directly in TiDB Cloud MySQL database
-    try {
-      await mysqlDeactivateProduct(id);
-      console.log(`💾 [Database] Product ${id} deactivated/deleted in TiDB MySQL.`);
-    } catch (dbErr) {
-      console.warn('⚠️ [Admin Products] MySQL delete notice:', dbErr.message);
     }
 
     // Update in MongoDB

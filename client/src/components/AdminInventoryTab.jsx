@@ -54,11 +54,7 @@ export default function AdminInventoryTab({
   authToken,
   onProductChange
 }) {
-  const { categories: contextCategories, refreshProducts } = useProducts();
-  const notifyProductChange = useCallback(() => {
-    if (onProductChange) onProductChange();
-    if (refreshProducts) refreshProducts();
-  }, [onProductChange, refreshProducts]);
+  const { categories: contextCategories } = useProducts();
   const activeCategories = useMemo(() => {
     if (contextCategories && contextCategories.length > 0) {
       return contextCategories.filter((c) => c.id !== 'all');
@@ -406,7 +402,7 @@ export default function AdminInventoryTab({
 
       setIsModalOpen(false);
       await fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -442,7 +438,7 @@ export default function AdminInventoryTab({
 
       // Re-fetch stats in background
       fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -513,7 +509,7 @@ export default function AdminInventoryTab({
       });
       setIsOfferModalOpen(false);
       fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -550,7 +546,7 @@ export default function AdminInventoryTab({
       });
       if (isOfferModalOpen) setIsOfferModalOpen(false);
       fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -583,7 +579,7 @@ export default function AdminInventoryTab({
       });
 
       await fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -615,7 +611,7 @@ export default function AdminInventoryTab({
 
       setProductToDelete(null);
       await fetchInventory();
-      notifyProductChange();
+      if (onProductChange) onProductChange();
     } catch (err) {
       setFeedback({
         type: 'error',

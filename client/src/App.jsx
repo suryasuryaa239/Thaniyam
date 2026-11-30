@@ -366,7 +366,7 @@ function AppContent() {
       {/* 5. Product Quick View Modal */}
       {quickViewProduct && (
         <ProductQuickViewModal
-          product={products.find((p) => p.id === quickViewProduct.id) || quickViewProduct}
+          product={quickViewProduct}
           onClose={() => setQuickViewProduct(null)}
           onAddToCart={addToCart}
         />

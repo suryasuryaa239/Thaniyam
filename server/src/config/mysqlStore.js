@@ -3,10 +3,8 @@ import mysql from 'mysql2/promise';
 let pool = null;
 let isConnected = false;
 
-const DEFAULT_TIDB_URL = 'mysql://4HnjcQp8BkMrr3m.root:sx2NuvR3HX6RowZl@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/Thaniyam';
-
 export const getMySQLPool = () => {
-  const uri = process.env.DATABASE_URL || process.env.MYSQL_URI || DEFAULT_TIDB_URL;
+  const uri = process.env.DATABASE_URL || process.env.MYSQL_URI;
   if (!uri || !uri.startsWith('mysql')) return null;
 
   if (!pool) {
@@ -16,10 +14,6 @@ export const getMySQLPool = () => {
         ssl: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
         waitForConnections: true,
         connectionLimit: 10,
-        maxIdle: 10,
-        idleTimeout: 60000,
-        enableKeepAlive: true,
-        keepAliveInitialDelay: 10000,
         queueLimit: 0
       });
     } catch (e) {
@@ -28,16 +22,6 @@ export const getMySQLPool = () => {
     }
   }
   return pool;
-};
-
-export const resetMySQLPool = () => {
-  if (pool) {
-    try {
-      pool.end().catch(() => {});
-    } catch {}
-    pool = null;
-  }
-  isConnected = false;
 };
 
 export const isMySQLConnected = () => isConnected;
@@ -118,12 +102,13 @@ export const initMySQL = async () => {
     }
     console.log(`📂 [Database] Synced ${DEFAULT_CATEGORIES.length} categories in TiDB MySQL.`);
 
-    // 4. Seed / upsert catalog products (INSERT IGNORE so admin price edits & customizations are never overwritten on restart)
+    // 4. Seed / upsert catalog products
     const { SEED_CATALOG } = await import('../data/mockProductStore.js');
     for (const p of SEED_CATALOG) {
       await connection.query(
-        `INSERT IGNORE INTO products (id, name, tamilName, category, categoryName, price, originalPrice, weight, stock, rating, reviewsCount, badge, image, description, ingredients, isActive)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO products (id, name, tamilName, category, categoryName, price, originalPrice, weight, stock, rating, reviewsCount, badge, image, description, ingredients, isActive)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE name=VALUES(name), tamilName=VALUES(tamilName), category=VALUES(category), categoryName=VALUES(categoryName), price=VALUES(price), originalPrice=VALUES(originalPrice), weight=VALUES(weight), badge=VALUES(badge), image=VALUES(image), description=VALUES(description), ingredients=VALUES(ingredients)`,
         [
           p.id,
           p.name,
@@ -148,6 +133,9 @@ export const initMySQL = async () => {
 
     // Clean up legacy mock products (prod-001 through prod-018) from previous test seed
     await connection.query('DELETE FROM products WHERE id LIKE "prod-0%" OR id IN ("prod-001","prod-002","prod-003","prod-004","prod-005","prod-006","prod-007","prod-008","prod-009","prod-010","prod-011","prod-012","prod-013","prod-014","prod-015","prod-016","prod-017","prod-018")');
+
+    // Reset default scraped badges and default originalPrices so products are clean until admin sets them
+    await connection.query('UPDATE products SET badge = "", originalPrice = NULL WHERE originalPrice = price OR badge IN ("Immunity Booster", "Zero Sugar", "Protein Powerhouse", "100% Herbal", "Natural Glow", "Energy Boost", "Low Glycemic", "High Fiber", "Sorghum Special", "Fresh Mint")');
     await connection.query('DELETE FROM categories WHERE id IN ("traditional-snacks", "wood-pressed-oils", "natural-sweeteners", "millets-grains", "millet-sweets")');
 
     connection.release();
@@ -193,165 +181,109 @@ const formatProductRow = (row) => {
 // MySQL Product Operations
 // ==========================================
 export const mysqlGetAllProducts = async (includeInactive = false) => {
-  let p = getMySQLPool();
+  const p = getMySQLPool();
   if (!p) return null;
-  const sql = includeInactive ? 'SELECT * FROM products ORDER BY id ASC' : 'SELECT * FROM products WHERE isActive = 1 ORDER BY id ASC';
   try {
+    const sql = includeInactive ? 'SELECT * FROM products ORDER BY id ASC' : 'SELECT * FROM products WHERE isActive = 1 ORDER BY id ASC';
     const [rows] = await p.query(sql);
     return rows.map(formatProductRow);
   } catch (err) {
-    console.warn('⚠️ [MySQL] getAllProducts error, attempting reconnect:', err.message);
-    try {
-      resetMySQLPool();
-      p = getMySQLPool();
-      if (p) {
-        const [rows] = await p.query(sql);
-        return rows.map(formatProductRow);
-      }
-    } catch (retryErr) {
-      console.warn('⚠️ [MySQL] Retry failed:', retryErr.message);
-    }
+    console.warn('⚠️ [MySQL] getAllProducts error:', err.message);
     return null;
   }
 };
 
 export const mysqlGetProductById = async (id) => {
-  let p = getMySQLPool();
+  const p = getMySQLPool();
   if (!p || !id) return null;
-  const sql = 'SELECT * FROM products WHERE id = ?';
   try {
-    const [rows] = await p.query(sql, [id]);
+    const [rows] = await p.query('SELECT * FROM products WHERE id = ?', [id]);
     if (!rows || rows.length === 0) return null;
     return formatProductRow(rows[0]);
   } catch (err) {
-    console.warn('⚠️ [MySQL] getProductById error, attempting reconnect:', err.message);
-    try {
-      resetMySQLPool();
-      p = getMySQLPool();
-      if (p) {
-        const [rows] = await p.query(sql, [id]);
-        if (!rows || rows.length === 0) return null;
-        return formatProductRow(rows[0]);
-      }
-    } catch (retryErr) {
-      console.warn('⚠️ [MySQL] Retry getProductById failed:', retryErr.message);
-    }
+    console.warn('⚠️ [MySQL] getProductById error:', err.message);
     return null;
   }
 };
 
 export const mysqlSaveProduct = async (prod) => {
-  let p = getMySQLPool();
+  const p = getMySQLPool();
   if (!p || !prod) return null;
-
-  const numPrice = Number(prod.price) || 0;
-  const numOrigPrice = prod.originalPrice !== null && prod.originalPrice !== undefined && prod.originalPrice !== ''
-    ? Number(prod.originalPrice)
-    : null;
-  const numStock = typeof prod.stock === 'number' ? prod.stock : (parseInt(prod.stock, 10) || 0);
-
-  const sql = `
-    INSERT INTO products (
-      id, name, tamilName, category, categoryName, price, originalPrice,
-      weight, stock, rating, reviewsCount, badge, image, description, ingredients, isActive
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      name = VALUES(name),
-      tamilName = VALUES(tamilName),
-      category = VALUES(category),
-      categoryName = VALUES(categoryName),
-      price = VALUES(price),
-      originalPrice = VALUES(originalPrice),
-      weight = VALUES(weight),
-      stock = VALUES(stock),
-      badge = VALUES(badge),
-      image = VALUES(image),
-      description = VALUES(description),
-      ingredients = VALUES(ingredients),
-      isActive = VALUES(isActive),
-      updatedAt = CURRENT_TIMESTAMP
-  `;
-
-  const values = [
-    prod.id,
-    prod.name,
-    prod.tamilName || '',
-    prod.category || '',
-    prod.categoryName || '',
-    numPrice,
-    numOrigPrice,
-    prod.weight || '250g',
-    numStock,
-    prod.rating || 4.8,
-    prod.reviewsCount || 0,
-    prod.badge || '',
-    prod.image || '',
-    prod.description || '',
-    JSON.stringify(prod.ingredients || []),
-    prod.isActive !== false ? 1 : 0
-  ];
-
   try {
-    await p.query(sql, values);
+    const [existing] = await p.query('SELECT id FROM products WHERE id = ?', [prod.id]);
+    if (existing && existing.length > 0) {
+      // Update
+      await p.query(
+        `UPDATE products SET name = ?, tamilName = ?, category = ?, categoryName = ?, price = ?, originalPrice = ?, weight = ?, stock = ?, badge = ?, image = ?, description = ?, ingredients = ?, isActive = ? WHERE id = ?`,
+        [
+          prod.name,
+          prod.tamilName || '',
+          prod.category || '',
+          prod.categoryName || '',
+          prod.price,
+          prod.originalPrice || null,
+          prod.weight || '250g',
+          prod.stock || 0,
+          prod.badge || '',
+          prod.image || '',
+          prod.description || '',
+          JSON.stringify(prod.ingredients || []),
+          prod.isActive !== false ? 1 : 0,
+          prod.id
+        ]
+      );
+    } else {
+      // Insert
+      await p.query(
+        `INSERT INTO products (id, name, tamilName, category, categoryName, price, originalPrice, weight, stock, rating, reviewsCount, badge, image, description, ingredients, isActive)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          prod.id,
+          prod.name,
+          prod.tamilName || '',
+          prod.category || '',
+          prod.categoryName || '',
+          prod.price,
+          prod.originalPrice || null,
+          prod.weight || '250g',
+          prod.stock || 0,
+          prod.rating || 4.8,
+          prod.reviewsCount || 0,
+          prod.badge || '',
+          prod.image || '',
+          prod.description || '',
+          JSON.stringify(prod.ingredients || []),
+          prod.isActive !== false ? 1 : 0
+        ]
+      );
+    }
     return await mysqlGetProductById(prod.id);
   } catch (err) {
-    console.warn('⚠️ [MySQL] saveProduct error, attempting reconnect:', err.message);
-    try {
-      resetMySQLPool();
-      p = getMySQLPool();
-      if (p) {
-        await p.query(sql, values);
-        return await mysqlGetProductById(prod.id);
-      }
-    } catch (retryErr) {
-      console.warn('⚠️ [MySQL] Retry saveProduct failed:', retryErr.message);
-    }
+    console.warn('⚠️ [MySQL] saveProduct error:', err.message);
     return null;
   }
 };
 
 export const mysqlUpdateProductStock = async (id, newStock) => {
-  let p = getMySQLPool();
+  const p = getMySQLPool();
   if (!p || !id) return null;
-  const numStock = Math.max(0, parseInt(newStock, 10) || 0);
   try {
-    await p.query('UPDATE products SET stock = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [numStock, id]);
+    await p.query('UPDATE products SET stock = ? WHERE id = ?', [Math.max(0, newStock), id]);
     return await mysqlGetProductById(id);
   } catch (err) {
-    console.warn('⚠️ [MySQL] updateStock error, reconnecting:', err.message);
-    try {
-      resetMySQLPool();
-      p = getMySQLPool();
-      if (p) {
-        await p.query('UPDATE products SET stock = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [numStock, id]);
-        return await mysqlGetProductById(id);
-      }
-    } catch (retryErr) {
-      console.warn('⚠️ [MySQL] Retry updateStock failed:', retryErr.message);
-    }
+    console.warn('⚠️ [MySQL] updateStock error:', err.message);
     return null;
   }
 };
 
 export const mysqlDeactivateProduct = async (id) => {
-  let p = getMySQLPool();
+  const p = getMySQLPool();
   if (!p || !id) return null;
   try {
-    await p.query('UPDATE products SET isActive = 0, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [id]);
+    await p.query('UPDATE products SET isActive = 0 WHERE id = ?', [id]);
     return await mysqlGetProductById(id);
   } catch (err) {
-    console.warn('⚠️ [MySQL] deactivateProduct error, reconnecting:', err.message);
-    try {
-      resetMySQLPool();
-      p = getMySQLPool();
-      if (p) {
-        await p.query('UPDATE products SET isActive = 0, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [id]);
-        return await mysqlGetProductById(id);
-      }
-    } catch (retryErr) {
-      console.warn('⚠️ [MySQL] Retry deactivateProduct failed:', retryErr.message);
-    }
+    console.warn('⚠️ [MySQL] deactivateProduct error:', err.message);
     return null;
   }
 };
