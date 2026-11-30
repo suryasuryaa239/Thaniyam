@@ -1,6 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import Razorpay from 'razorpay';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import { SERVER_PRODUCTS } from '../data/serverProducts.js';
@@ -37,6 +38,274 @@ export const normalizeMobile = (input) => {
   }
   return digits;
 };
+
+// Helper to initialize Razorpay SDK instance
+const getRazorpayInstance = () => {
+  const key_id = process.env.RAZORPAY_KEY_ID || 'rzp_live_SlB6FpJKzapogF';
+  const key_secret = process.env.RAZORPAY_KEY_SECRET;
+  if (!key_secret) {
+    console.warn('⚠️ [Razorpay] Missing RAZORPAY_KEY_SECRET in environment variables.');
+  }
+  return new Razorpay({ key_id, key_secret: key_secret || '' });
+};
+
+// GET /api/orders/payment/key — Retrieve public Razorpay Key ID
+router.get('/payment/key', (req, res) => {
+  const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_live_SlB6FpJKzapogF';
+  return res.json({ success: true, keyId });
+});
+
+// POST /api/orders/create-razorpay-order — Initialize Razorpay order with server-calculated price
+router.post('/create-razorpay-order', async (req, res) => {
+  try {
+    const { customer, items } = req.body;
+
+    if (!customer) {
+      return res.status(400).json({ success: false, message: 'Customer details are required.' });
+    }
+
+    const { fullName, mobile } = customer;
+    if (!fullName || fullName.trim().length < 2) {
+      return res.status(400).json({ success: false, message: 'Full name is required (min 2 characters).' });
+    }
+
+    const cleanMobile = normalizeMobile(mobile);
+    if (!cleanMobile || !/^[6-9]\d{9}$/.test(cleanMobile)) {
+      return res.status(400).json({ success: false, message: 'A valid 10-digit Indian mobile number is required.' });
+    }
+
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Order must contain at least one product.' });
+    }
+
+    // Verify stock & calculate server trusted total
+    let calculatedSubtotal = 0;
+    const isDbConnected = mongoose.connection.readyState === 1;
+
+    for (const item of items) {
+      if (!item.id || !item.quantity) {
+        return res.status(400).json({ success: false, message: 'Each item must have a valid product ID and quantity.' });
+      }
+
+      let trustedProduct = null;
+      if (isDbConnected) {
+        try {
+          trustedProduct = await Product.findOne({ id: item.id }).lean();
+        } catch {
+          trustedProduct = null;
+        }
+      }
+      if (!trustedProduct) {
+        trustedProduct = getProductByIdFromStore(item.id);
+      }
+      if (!trustedProduct) {
+        trustedProduct = SERVER_PRODUCTS.find(p => p.id === item.id);
+      }
+
+      if (!trustedProduct) {
+        return res.status(400).json({ success: false, message: `Product "${item.id}" is no longer available in catalogue.` });
+      }
+
+      const availableStock = typeof trustedProduct.stock === 'number' ? trustedProduct.stock : 999;
+      if (availableStock <= 0) {
+        return res.status(400).json({ success: false, message: `Item "${trustedProduct.name}" is currently out of stock.` });
+      }
+
+      const qty = parseInt(item.quantity, 10);
+      if (isNaN(qty) || qty < 1 || qty > 50) {
+        return res.status(400).json({ success: false, message: `Invalid quantity for "${trustedProduct.name}".` });
+      }
+      if (qty > availableStock) {
+        return res.status(400).json({ success: false, message: `Insufficient stock for "${trustedProduct.name}". Only ${availableStock} units remaining.` });
+      }
+
+      calculatedSubtotal += trustedProduct.price * qty;
+    }
+
+    if (calculatedSubtotal <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid order amount.' });
+    }
+
+    const razorpay = getRazorpayInstance();
+    const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_live_SlB6FpJKzapogF';
+
+    const rzpOrder = await razorpay.orders.create({
+      amount: Math.round(calculatedSubtotal * 100), // amount in paise
+      currency: 'INR',
+      receipt: `tt_rcpt_${Date.now().toString().slice(-8)}`,
+      notes: {
+        customerName: fullName.trim(),
+        customerMobile: cleanMobile
+      }
+    });
+
+    console.log(`💳 [Razorpay] Order created: ${rzpOrder.id} | Amount: ₹${calculatedSubtotal} (${rzpOrder.amount} paise)`);
+
+    return res.json({
+      success: true,
+      razorpayOrderId: rzpOrder.id,
+      amount: rzpOrder.amount,
+      currency: rzpOrder.currency,
+      keyId
+    });
+  } catch (err) {
+    console.error('❌ [Razorpay] Error creating order:', err);
+    return res.status(500).json({
+      success: false,
+      message: err.error?.description || err.message || 'Failed to initialize online payment with Razorpay.'
+    });
+  }
+});
+
+// POST /api/orders/verify-razorpay-payment — Verify HMAC SHA256 signature and finalize order
+router.post('/verify-razorpay-payment', async (req, res) => {
+  try {
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      customer,
+      items
+    } = req.body;
+
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      return res.status(400).json({
+        success: false,
+        message: 'Missing Razorpay payment verification parameters.'
+      });
+    }
+
+    const key_secret = process.env.RAZORPAY_KEY_SECRET;
+    if (!key_secret) {
+      console.error('❌ [Razorpay] Missing RAZORPAY_KEY_SECRET during payment verification!');
+      return res.status(500).json({
+        success: false,
+        message: 'Payment gateway configuration error. Please contact store support.'
+      });
+    }
+    const hmac = crypto.createHmac('sha256', key_secret);
+    hmac.update(`${razorpay_order_id}|${razorpay_payment_id}`);
+    const generatedSignature = hmac.digest('hex');
+
+    if (generatedSignature !== razorpay_signature) {
+      console.error('❌ [Razorpay] Signature mismatch!', { generated: generatedSignature, received: razorpay_signature });
+      return res.status(400).json({
+        success: false,
+        message: 'Payment verification failed: Invalid transaction signature.'
+      });
+    }
+
+    // Customer & items validation
+    if (!customer || !items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Invalid customer or cart data.' });
+    }
+
+    const { fullName, mobile, email, addressLine, city, district, state, pincode, deliveryNotes } = customer;
+    const cleanMobile = normalizeMobile(mobile);
+
+    let calculatedSubtotal = 0;
+    const verifiedOrderItems = [];
+    const isDbConnected = mongoose.connection.readyState === 1;
+
+    for (const item of items) {
+      let trustedProduct = null;
+      if (isDbConnected) {
+        try {
+          trustedProduct = await Product.findOne({ id: item.id }).lean();
+        } catch {
+          trustedProduct = null;
+        }
+      }
+      if (!trustedProduct) {
+        trustedProduct = getProductByIdFromStore(item.id);
+      }
+      if (!trustedProduct) {
+        trustedProduct = SERVER_PRODUCTS.find(p => p.id === item.id);
+      }
+      if (!trustedProduct) continue;
+
+      const qty = parseInt(item.quantity, 10) || 1;
+      const unitPrice = trustedProduct.price;
+      const lineTotal = unitPrice * qty;
+      calculatedSubtotal += lineTotal;
+
+      verifiedOrderItems.push({
+        productId: trustedProduct.id,
+        name: trustedProduct.name,
+        tamilName: trustedProduct.tamilName || '',
+        weight: trustedProduct.weight || '',
+        unitPrice: unitPrice,
+        quantity: qty,
+        lineTotal: lineTotal
+      });
+    }
+
+    // Deduct stock
+    try {
+      deductStockForOrderItemsInStore(verifiedOrderItems);
+    } catch (stockErr) {
+      console.warn('⚠️ [Razorpay] Stock deduction notice:', stockErr.message);
+    }
+
+    const orderId = generateOrderId();
+    const orderData = {
+      orderId,
+      customer: {
+        fullName: (fullName || 'Customer').trim(),
+        mobile: cleanMobile,
+        email: email ? email.trim() : '',
+        addressLine: (addressLine || '').trim(),
+        city: (city || '').trim(),
+        district: (district || '').trim(),
+        state: (state || 'Tamil Nadu').trim(),
+        pincode: (pincode || '').trim(),
+        deliveryNotes: (deliveryNotes || '').trim()
+      },
+      items: verifiedOrderItems,
+      pricing: {
+        subtotal: calculatedSubtotal,
+        shippingCharges: 0,
+        totalAmount: calculatedSubtotal,
+        currency: 'INR'
+      },
+      totalAmount: calculatedSubtotal,
+      payment: {
+        method: 'Online Payment (Razorpay UPI / Cards)',
+        status: 'Paid',
+        transactionId: razorpay_payment_id,
+        razorpayOrderId: razorpay_order_id
+      },
+      orderStatus: 'Confirmed',
+      createdAt: new Date().toISOString()
+    };
+
+    let savedOrder = null;
+    if (isDbConnected) {
+      try {
+        savedOrder = await Order.create(orderData);
+      } catch (dbErr) {
+        console.warn('⚠️ [Orders] MongoDB save error, falling back to memory store:', dbErr.message);
+        savedOrder = saveOrderToFallback(orderData);
+      }
+    } else {
+      savedOrder = saveOrderToFallback(orderData);
+    }
+
+    console.log(`✅ [Razorpay] Payment verified & Order created: ${orderId} | Payment ID: ${razorpay_payment_id}`);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Payment received successfully via Razorpay! Your order is confirmed.',
+      order: savedOrder
+    });
+  } catch (error) {
+    console.error('❌ [Razorpay] Verification error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to finalize order verification. Please contact customer care.'
+    });
+  }
+});
 
 // POST /api/orders — Place a new order with server-verified prices
 router.post('/', async (req, res) => {
@@ -186,7 +455,9 @@ router.post('/', async (req, res) => {
       },
       totalAmount: calculatedSubtotal,
       payment: {
-        method: 'Pay on Delivery / Direct Confirmation',
+        method: req.body.paymentMethod === 'cod' || req.body.paymentMethod === 'Cash on Delivery'
+          ? 'Cash on Delivery (Pay on Delivery)'
+          : (req.body.paymentMethod || 'Cash on Delivery (Pay on Delivery)'),
         status: 'Pending'
       },
       orderStatus: 'Placed',

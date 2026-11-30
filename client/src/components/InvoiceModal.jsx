@@ -171,6 +171,14 @@ export default function InvoiceModal({ order, isOpen, onClose, isAdmin = false }
                     {payment.status || 'Pending'}
                   </span>
                 </div>
+                {payment.transactionId && (
+                  <div className="inv-meta-row">
+                    <span className="inv-meta-label">Txn / RZP ID:</span>
+                    <span className="inv-meta-val" style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>
+                      {payment.transactionId}
+                    </span>
+                  </div>
+                )}
                 <div className="inv-meta-row">
                   <span className="inv-meta-label">Order Status:</span>
                   <span className="inv-order-status-tag">{order.orderStatus || 'Order Placed'}</span>

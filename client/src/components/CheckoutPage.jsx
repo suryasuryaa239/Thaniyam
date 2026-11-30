@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { 
   ChevronRight, ArrowLeft, ShieldCheck, 
-  AlertCircle, Lock, Loader2 
+  AlertCircle, Lock, Loader2, CreditCard, 
+  Banknote, Sparkles 
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { apiUrl } from '../config/api';
@@ -34,6 +35,28 @@ export default function CheckoutPage({
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverError, setServerError] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState('razorpay'); // 'razorpay' | 'cod'
+
+  // Helper to dynamically ensure Razorpay checkout SDK is loaded
+  const loadRazorpaySDK = () => {
+    return new Promise((resolve) => {
+      if (typeof window !== 'undefined' && window.Razorpay) {
+        return resolve(true);
+      }
+      const existing = document.querySelector('script[src*="checkout.razorpay.com"]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(true));
+        existing.addEventListener('error', () => resolve(false));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.async = true;
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
 
   // If cart is empty, redirect or show message
   if (cartItems.length === 0) {
@@ -142,49 +165,138 @@ export default function CheckoutPage({
     setIsSubmitting(true);
     setServerError(null);
 
-    try {
-      const payload = {
-        customer: {
-          fullName: formData.fullName.trim(),
-          mobile: formData.mobile.trim(),
-          email: formData.email.trim(),
-          addressLine: formData.addressLine.trim(),
-          city: formData.city.trim(),
-          district: formData.district.trim(),
-          state: formData.state.trim(),
-          pincode: formData.pincode.trim(),
-          deliveryNotes: formData.deliveryNotes.trim()
-        },
-        items: cartItems.map((item) => ({
-          id: item.id,
-          quantity: item.quantity
-        }))
-      };
+    const payload = {
+      customer: {
+        fullName: formData.fullName.trim(),
+        mobile: formData.mobile.trim(),
+        email: formData.email.trim(),
+        addressLine: formData.addressLine.trim(),
+        city: formData.city.trim(),
+        district: formData.district.trim(),
+        state: formData.state.trim(),
+        pincode: formData.pincode.trim(),
+        deliveryNotes: formData.deliveryNotes.trim()
+      },
+      items: cartItems.map((item) => ({
+        id: item.id,
+        quantity: item.quantity
+      })),
+      paymentMethod
+    };
 
-      const res = await fetch(apiUrl('/api/orders'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
+    if (paymentMethod === 'razorpay') {
+      try {
+        const createOrderRes = await fetch(apiUrl('/api/orders/create-razorpay-order'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
 
-      const data = await res.json();
+        const rzpData = await createOrderRes.json();
+        if (!createOrderRes.ok || !rzpData.success) {
+          throw new Error(rzpData.message || 'Failed to initialize payment with Razorpay.');
+        }
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || `Server returned error (${res.status})`);
+        const isLoaded = await loadRazorpaySDK();
+        if (!isLoaded || !window.Razorpay) {
+          throw new Error('Unable to connect to Razorpay payment gateway. Please check your internet or choose Cash on Delivery.');
+        }
+
+        const options = {
+          key: rzpData.keyId,
+          amount: rzpData.amount,
+          currency: rzpData.currency || 'INR',
+          name: 'Thaniyam Treats',
+          description: 'Authentic Traditional South Indian Foods & Millets',
+          image: '/images/thaniyam-icon.png',
+          order_id: rzpData.razorpayOrderId,
+          prefill: {
+            name: formData.fullName.trim(),
+            contact: formData.mobile.trim(),
+            email: formData.email.trim()
+          },
+          theme: {
+            color: '#1b4332'
+          },
+          handler: async function (response) {
+            try {
+              setIsSubmitting(true);
+              setServerError(null);
+
+              const verifyRes = await fetch(apiUrl('/api/orders/verify-razorpay-payment'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                  customer: payload.customer,
+                  items: payload.items
+                })
+              });
+
+              const verifyData = await verifyRes.json();
+              if (!verifyRes.ok || !verifyData.success) {
+                throw new Error(verifyData.message || 'Payment verification failed.');
+              }
+
+              clearCart();
+              onOrderSuccess(verifyData.order);
+            } catch (verifyErr) {
+              console.error('Razorpay verification error:', verifyErr);
+              setServerError(verifyErr.message || 'Payment received but verification timed out. If money was deducted, contact support.');
+              window.scrollTo({ top: 120, behavior: 'smooth' });
+            } finally {
+              setIsSubmitting(false);
+            }
+          },
+          modal: {
+            ondismiss: function () {
+              setIsSubmitting(false);
+            }
+          }
+        };
+
+        const rzp = new window.Razorpay(options);
+        rzp.on('payment.failed', function (resp) {
+          setIsSubmitting(false);
+          const errorMsg = resp.error?.description || 'Payment was unsuccessful or cancelled. You can retry or choose Cash on Delivery.';
+          setServerError(errorMsg);
+          window.scrollTo({ top: 120, behavior: 'smooth' });
+        });
+        rzp.open();
+
+      } catch (err) {
+        console.error('Razorpay checkout error:', err);
+        setServerError(err.message || 'Unable to start online payment. Please try again or select Cash on Delivery.');
+        setIsSubmitting(false);
+        window.scrollTo({ top: 120, behavior: 'smooth' });
       }
+    } else {
+      // Cash on Delivery
+      try {
+        const res = await fetch(apiUrl('/api/orders'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        });
 
-      // Order created successfully on backend!
-      clearCart(); // Safe to clear cart only after server confirms
-      onOrderSuccess(data.order);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || `Server returned error (${res.status})`);
+        }
 
-    } catch (err) {
-      console.error('Order placement error:', err);
-      setServerError(err.message || 'Unable to place order. Please check your details and try again.');
-      window.scrollTo({ top: 120, behavior: 'smooth' });
-    } finally {
-      setIsSubmitting(false);
+        clearCart();
+        onOrderSuccess(data.order);
+      } catch (err) {
+        console.error('Order placement error:', err);
+        setServerError(err.message || 'Unable to place order. Please check your details and try again.');
+        window.scrollTo({ top: 120, behavior: 'smooth' });
+      } finally {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -481,34 +593,87 @@ export default function CheckoutPage({
                   </div>
                 </div>
 
-                {/* Payment Scope Notice */}
-                <div className="payment-notice-card">
-                  <div className="payment-notice-header">
-                    <Lock size={16} color="#1b4332" />
-                    <strong>Payment Arrangements</strong>
+                {/* Payment Method Selector */}
+                <div className="payment-options-group">
+                  <div className="payment-options-title">
+                    <CreditCard size={18} color="#1b4332" />
+                    <strong>Select Payment Method</strong>
                   </div>
-                  <p className="payment-notice-text">
-                    This MVP order is placed under <strong>Pay on Delivery / Direct Confirmation</strong>. 
-                    No payment gateway or card entry is required right now. 
-                    Our team will confirm your order and delivery dispatch directly with you.
-                  </p>
+
+                  {/* 1. Online Payment via Razorpay */}
+                  <label className={`payment-method-card ${paymentMethod === 'razorpay' ? 'active' : ''}`}>
+                    <div className="payment-radio-wrap">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="razorpay"
+                        checked={paymentMethod === 'razorpay'}
+                        onChange={() => setPaymentMethod('razorpay')}
+                      />
+                    </div>
+                    <div className="payment-method-info">
+                      <div className="payment-method-header-row">
+                        <span className="payment-method-name">Online Payment</span>
+                        <span className="badge-payment-instant">
+                          <Sparkles size={12} /> Instant & Secure
+                        </span>
+                      </div>
+                      <p className="payment-method-desc">
+                        UPI (GPay, PhonePe, Paytm, BHIM), Debit/Credit Cards & NetBanking via Razorpay.
+                      </p>
+                      <div className="payment-pills-row">
+                        <span className="pay-pill">GPay</span>
+                        <span className="pay-pill">PhonePe</span>
+                        <span className="pay-pill">Paytm</span>
+                        <span className="pay-pill">UPI</span>
+                        <span className="pay-pill">Cards</span>
+                        <span className="pay-pill">NetBanking</span>
+                      </div>
+                    </div>
+                  </label>
+
+                  {/* 2. Cash on Delivery (COD) */}
+                  <label className={`payment-method-card ${paymentMethod === 'cod' ? 'active' : ''}`}>
+                    <div className="payment-radio-wrap">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value="cod"
+                        checked={paymentMethod === 'cod'}
+                        onChange={() => setPaymentMethod('cod')}
+                      />
+                    </div>
+                    <div className="payment-method-info">
+                      <div className="payment-method-header-row">
+                        <span className="payment-method-name">Cash on Delivery (COD)</span>
+                      </div>
+                      <p className="payment-method-desc">
+                        Pay cash or UPI upon doorstep delivery.
+                      </p>
+                    </div>
+                  </label>
                 </div>
 
                 {/* Submit Order Button */}
                 <button
                   type="submit"
-                  className="btn-primary btn-submit-order"
+                  className={`btn-primary btn-submit-order ${paymentMethod === 'razorpay' ? 'btn-razorpay' : 'btn-cod'}`}
                   disabled={isSubmitting}
                 >
                   {isSubmitting ? (
                     <>
                       <Loader2 size={18} className="spinner" />
-                      <span>Placing Your Traditional Order...</span>
+                      <span>{paymentMethod === 'razorpay' ? 'Connecting to Razorpay...' : 'Placing Order...'}</span>
+                    </>
+                  ) : paymentMethod === 'razorpay' ? (
+                    <>
+                      <Lock size={18} />
+                      <span>Pay Securely via Razorpay • ₹{cartSubtotal}</span>
                     </>
                   ) : (
                     <>
                       <ShieldCheck size={18} />
-                      <span>Confirm & Place Order • ₹{cartSubtotal}</span>
+                      <span>Confirm Cash on Delivery • ₹{cartSubtotal}</span>
                     </>
                   )}
                 </button>

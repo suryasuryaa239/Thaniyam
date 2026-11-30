@@ -4878,6 +4878,130 @@ h1, h2, h3, h4 {
   font-weight: 800;
 }
 
+/* Payment Method Selector */
+.payment-options-group {
+  margin-bottom: 20px;
+}
+
+.payment-options-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+  color: #1b4332;
+  margin-bottom: 10px;
+}
+
+.payment-method-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid #e2e8f0;
+  background-color: #ffffff;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.payment-method-card:hover {
+  border-color: #cbd5e1;
+  background-color: #f8fafc;
+}
+
+.payment-method-card.active {
+  border-color: #10b981;
+  background-color: #f0fdf4;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.15);
+}
+
+.payment-radio-wrap {
+  margin-top: 2px;
+}
+
+.payment-radio-wrap input[type="radio"] {
+  accent-color: #10b981;
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+}
+
+.payment-method-info {
+  flex: 1;
+}
+
+.payment-method-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.payment-method-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.payment-method-card.active .payment-method-name {
+  color: #1b4332;
+}
+
+.badge-payment-instant {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  box-shadow: 0 1px 4px rgba(16, 185, 129, 0.25);
+}
+
+.payment-method-desc {
+  font-size: 0.78rem;
+  color: #475569;
+  line-height: 1.4;
+  margin: 0 0 6px 0;
+}
+
+.payment-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pay-pill {
+  display: inline-block;
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #334155;
+  letter-spacing: 0.02em;
+}
+
+.payment-method-card.active .pay-pill {
+  border-color: #a7f3d0;
+  background-color: #ffffff;
+  color: #065f46;
+}
+
+.btn-razorpay {
+  background: linear-gradient(135deg, #1b4332 0%, #0f766e 100%) !important;
+}
+
+.btn-razorpay:hover:not(:disabled) {
+  background: linear-gradient(135deg, #143527 0%, #0d5f58 100%) !important;
+}
+
 /* Payment Notice Card */
 .payment-notice-card {
   background-color: #f0fdf4;
@@ -5345,6 +5469,55 @@ h1, h2, h3, h4 {
   border-radius: var(--radius-full);
   font-size: 0.78rem;
   font-weight: 700;
+}
+
+.status-badge-paid {
+  background-color: #dcfce7;
+  color: #15803d;
+  padding: 2px 10px;
+  border-radius: var(--radius-full);
+  font-size: 0.78rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.conf-paid-card {
+  border-color: #86efac !important;
+  background-color: #f0fdf4 !important;
+}
+
+.conf-paid-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conf-txn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background-color: #ffffff;
+  border: 1px solid #bbf7d0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  color: #166534;
+  width: fit-content;
+}
+
+.conf-txn-pill code {
+  font-family: monospace;
+  font-weight: 700;
+  color: #047857;
+}
+
+.conf-notice-subtext {
+  font-size: 0.82rem;
+  color: #374151;
+  margin: 0;
+  line-height: 1.45;
 }
 
 .conf-security-tag {

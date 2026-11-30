@@ -119,7 +119,7 @@ ${itemsListText}
 💰 *Items Subtotal:* ₹${(pricing.subtotal || pricing.totalAmount || 0).toLocaleString('en-IN')}
 🚚 *Delivery & Packing:* FREE (₹0)
 ✨ *GRAND TOTAL:* *₹${(pricing.totalAmount || 0).toLocaleString('en-IN')}*
-💳 *Payment Mode:* ${payment.method || 'Cash on Delivery'} (${payment.status || 'Pending'})
+💳 *Payment Mode:* ${payment.method || 'Cash on Delivery'} (${payment.status || 'Pending'})${payment.transactionId ? `\n🧾 *Txn ID:* ${payment.transactionId}` : ''}
 ━━━━━━━━━━━━━━━━━━━━
 🔍 *Track Live Order Status:*
 ${trackingUrl}

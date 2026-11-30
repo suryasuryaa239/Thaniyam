@@ -335,17 +335,40 @@ export default function OrderConfirmationPage({
               </div>
             </div>
 
-            {/* Offline Payment Information Notice */}
-            <div className="conf-card conf-notice-card">
+            {/* Payment Information Notice */}
+            <div className={`conf-card conf-notice-card ${payment?.status === 'Paid' ? 'conf-paid-card' : ''}`}>
               <div className="conf-card-header">
-                <Info size={20} color="#0f766e" />
-                <h3 className="conf-card-title">Payment Arrangements</h3>
+                {payment?.status === 'Paid' ? (
+                  <CheckCircle2 size={20} color="#15803d" />
+                ) : (
+                  <Info size={20} color="#0f766e" />
+                )}
+                <h3 className="conf-card-title">
+                  {payment?.status === 'Paid' ? 'Online Payment Verified' : 'Payment Arrangements'}
+                </h3>
               </div>
-              <p className="conf-notice-text">
-                Your order is confirmed under <strong>{payment?.method || 'Pay on Delivery / Direct Confirmation'}</strong>. 
-                No payment gateway or card information was collected online.
-                Our customer care team will call or message you on <strong>+91 {customer.mobile}</strong> to confirm dispatch timing and coordinate delivery.
-              </p>
+              {payment?.status === 'Paid' ? (
+                <div className="conf-paid-details">
+                  <p className="conf-notice-text">
+                    Your payment of <strong>₹{pricing.totalAmount}</strong> was successfully completed and verified via <strong>{payment?.method || 'Razorpay UPI / Cards'}</strong>.
+                  </p>
+                  {payment?.transactionId && (
+                    <div className="conf-txn-pill">
+                      <span>Transaction ID:</span>
+                      <code>{payment.transactionId}</code>
+                    </div>
+                  )}
+                  <p className="conf-notice-subtext">
+                    Our kitchen and packing team has started preparing your order for immediate dispatch. We will share live dispatch tracking updates to <strong>+91 {customer.mobile}</strong>.
+                  </p>
+                </div>
+              ) : (
+                <p className="conf-notice-text">
+                  Your order is confirmed under <strong>{payment?.method || 'Cash on Delivery (COD)'}</strong>. 
+                  Please keep exact cash ready upon delivery.
+                  Our customer care team will call or message you on <strong>+91 {customer.mobile}</strong> to confirm dispatch timing and coordinate delivery.
+                </p>
+              )}
             </div>
           </div>
 
@@ -414,7 +437,9 @@ export default function OrderConfirmationPage({
                 </div>
                 <div className="meta-row">
                   <span>Payment Status:</span>
-                  <span className="status-badge-pending">{payment?.status || 'Pending'}</span>
+                  <span className={payment?.status === 'Paid' ? 'status-badge-paid' : 'status-badge-pending'}>
+                    {payment?.status === 'Paid' ? 'Paid ✓' : (payment?.status || 'Pending')}
+                  </span>
                 </div>
               </div>
 

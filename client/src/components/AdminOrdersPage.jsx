@@ -1219,8 +1219,18 @@ export default function AdminOrdersPage({
                       </div>
                       <div className="info-field">
                         <span className="field-label">Payment Status:</span>
-                        <span className="status-tag-pill">{selectedOrder.payment?.status || 'Pending'}</span>
+                        <span className={`status-tag-pill ${selectedOrder.payment?.status === 'Paid' ? 'paid-status' : ''}`}>
+                          {selectedOrder.payment?.status || 'Pending'}
+                        </span>
                       </div>
+                      {selectedOrder.payment?.transactionId && (
+                        <div className="info-field">
+                          <span className="field-label">Transaction / RZP ID:</span>
+                          <span className="field-value" style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                            {selectedOrder.payment.transactionId}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
